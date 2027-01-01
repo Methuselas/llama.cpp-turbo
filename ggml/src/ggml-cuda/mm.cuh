@@ -14,6 +14,9 @@ struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * shared_up = nullptr;
     const ggml_tensor * shared_gate = nullptr;
     ggml_tensor * shared_dst = nullptr;
+    // MMVQ with one column: dst = result*post_scale, and silu_dst = SILU of its first silu_dst->ne[0] rows
+    float post_scale = 1.0f;
+    ggml_tensor * silu_dst = nullptr;
 };
 
 struct ggml_cuda_mm_fusion_args_device {
@@ -29,6 +32,9 @@ struct ggml_cuda_mm_fusion_args_device {
     void * shared_dst = nullptr; // of the type of dst
     uint32_t shared_stride_col_dst = 0;
     ggml_type x_bias_type = GGML_TYPE_F32;
+    float post_scale = 1.0f;
+    void * silu_dst = nullptr; // of the type of dst
+    uint32_t silu_rows = 0;
 };
 
 void ggml_cuda_op_mul_mat(ggml_backend_cuda_context & ctx, ggml_tensor * dst);

@@ -2291,7 +2291,51 @@ static int ggml_cuda_try_fuse_mul_mat_vec_q_group(ggml_backend_cuda_context * cu
 }
 
 // try and fuse nodes and return the number of nodes to skip
+// MUL_MAT -> SCALE -> SILU of the leading rows, for one column. The rows after them are read through views of SCALE
+static int ggml_cuda_try_fuse_mm_scale_silu(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    ggml_tensor * mm = cgraph->nodes[i];
+    if (mm->op != GGML_OP_MUL_MAT || i + 2 >= cgraph->n_nodes || ggml_get_src_scale(mm, 0) ||
+            !ggml_is_quantized(mm->src[0]->type) || mm->ne[1] != 1 || mm->ne[2] != 1 || mm->ne[3] != 1) {
+        return 0;
+    }
+    ggml_tensor * scale = cgraph->nodes[i + 1];
+    if (scale->op != GGML_OP_SCALE || scale->src[0] != mm || scale->type != mm->type ||
+            ggml_get_op_params_f32(scale, 1) != 0.0f || !ggml_is_contiguous(scale)) {
+        return 0;
+    }
+    int j = i + 2;
+    while (j < cgraph->n_nodes && ggml_cuda_is_view_or_noop(cgraph->nodes[j])) {
+        j++;
+    }
+    if (j == cgraph->n_nodes) {
+        return 0;
+    }
+    ggml_tensor * silu = cgraph->nodes[j];
+    if (silu->op != GGML_OP_UNARY || ggml_get_unary_op(silu) != GGML_UNARY_OP_SILU || silu->type != scale->type ||
+            !ggml_is_contiguous(silu) || silu->src[0]->view_src != scale || silu->src[0]->view_offs != 0 ||
+            !ggml_is_contiguous(silu->src[0]) || !ggml_cuda_should_fuse_mul_mat_vec_q(mm)) {
+        return 0;
+    }
+    const ggml_op ops[] = { GGML_OP_MUL_MAT, GGML_OP_SCALE };
+    const int head_output = i + 1;
+    const int outputs[] = { i + 1, j };
+    if (!ggml_can_fuse_subgraph(cgraph, i, 2, ops, &head_output, 1) ||
+            !ggml_cuda_check_fusion_memory_ranges(cgraph, i, j - i + 1, outputs, 2)) {
+        return 0;
+    }
+    ggml_cuda_mm_fusion_args_host fusion{};
+    fusion.post_scale = ggml_get_op_params_f32(scale, 0);
+    fusion.silu_dst   = silu;
+    ggml_cuda_fusion_count(cuda_ctx->device, "MUL_MAT+SCALE+SILU");
+    ggml_cuda_mul_mat_vec_q(*cuda_ctx, mm->src[0], mm->src[1], nullptr, scale, &fusion);
+    return j - i;
+}
+
 int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, int i) {
+    if (int n = ggml_cuda_try_fuse_mm_scale_silu(cuda_ctx, cgraph, i)) {
+        return n;
+    }
+
     if (int n = ggml_cuda_try_fuse_inkling2(cuda_ctx, cgraph, i)) {
         return n;
     }

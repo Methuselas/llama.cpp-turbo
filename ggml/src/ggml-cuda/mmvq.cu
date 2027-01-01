@@ -410,6 +410,14 @@ static __global__ void ggml_cuda_mmvq_kernel(
                             }
                         }
                     }
+                    if constexpr (has_fusion) {
+                        if (fusion.silu_dst) {
+                            result *= fusion.post_scale;
+                            if (uint32_t(row0 + i) < fusion.silu_rows) {
+                                ((dst_t *) fusion.silu_dst)[row0 + i] = ggml_cuda_cast<dst_t>(ggml_cuda_op_silu_single(result));
+                            }
+                        }
+                    }
                     dst_row0[j*stride_col_dst + i] = ggml_cuda_cast<dst_t>(result);
                 }
             }
@@ -608,7 +616,7 @@ static __global__ void ggml_cuda_mmvq_moe_kernel(
 
 static bool ggml_cuda_mmvq_has_fusion(const ggml_cuda_mm_fusion_args_device & fusion) {
     return fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
-           fusion.x_scale != nullptr || fusion.gate_scale != nullptr;
+           fusion.x_scale != nullptr || fusion.gate_scale != nullptr || fusion.silu_dst != nullptr;
 }
 
 template <ggml_type type>
@@ -1124,6 +1132,13 @@ void ggml_cuda_mul_mat_vec_q(
         }
         fusion_local.glu_op = fusion->glu_op;
         fusion_local.glu_limit = fusion->glu_limit;
+        if (fusion->silu_dst) {
+            GGML_ASSERT(!ids && !fusion->gate && ne11 == 1 && fusion->silu_dst->type == dst->type);
+            GGML_ASSERT(ggml_is_contiguous(fusion->silu_dst) && fusion->silu_dst->ne[0] <= ne0);
+            fusion_local.post_scale = fusion->post_scale;
+            fusion_local.silu_dst   = fusion->silu_dst->data;
+            fusion_local.silu_rows  = fusion->silu_dst->ne[0];
+        }
     }
 
     // If src0 is a temporary compute buffer, clear any potential padding.
