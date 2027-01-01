@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="304" viewBox="0 0 860 304" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="860" height="304" rx="8" fill="#ffffff"/>
+<text x="16" y="28" font-size="17" font-weight="600" fill="#191919">Huge context, after a ~29K token prompt</text>
+<text x="16" y="48" font-size="12" fill="#666666">Generated tokens per second. Too big for the 24 GB card.</text>
+<rect x="16" y="62" width="11" height="11" rx="2" fill="#f47230"/><text x="33" y="72" font-size="12" fill="#191919">llama.cpp (upstream)</text>
+<rect x="206" y="62" width="11" height="11" rx="2" fill="#257de0"/><text x="223" y="72" font-size="12" fill="#191919">llama.cpp Turbo</text>
+<text x="180" y="109" font-size="12" text-anchor="end" fill="#191919">Qwen4 35B A3B @ 524K</text>
+<path d="M190 88h397.2q4 0 4 4v8q0 4 -4 4h-397.2z" fill="#f47230"/>
+<text x="597.2" y="100" font-size="12" fill="#191919">77</text>
+<path d="M190 106h556.0q4 0 4 4v8q0 4 -4 4h-556.0z" fill="#257de0"/>
+<text x="756.0" y="118" font-size="12" fill="#191919">107</text>
+<text x="180" y="159" font-size="12" text-anchor="end" fill="#191919">Qwen3.8 27B @ 256K</text>
+<path d="M190 138h46.8q4 0 4 4v8q0 4 -4 4h-46.8z" fill="#f47230"/>
+<text x="246.8" y="150" font-size="12" fill="#191919">9.7</text>
+<path d="M190 156h78.1q4 0 4 4v8q0 4 -4 4h-78.1z" fill="#257de0"/>
+<text x="278.1" y="168" font-size="12" fill="#191919">16</text>
+<text x="180" y="209" font-size="12" text-anchor="end" fill="#191919">Qwen3 Coder 30B @ 256K</text>
+<path d="M190 188h228.0q4 0 4 4v8q0 4 -4 4h-228.0z" fill="#f47230"/>
+<text x="428.0" y="200" font-size="12" fill="#191919">44</text>
+<path d="M190 206h73.3q4 0 4 4v8q0 4 -4 4h-73.3z" fill="#257de0"/>
+<text x="273.3" y="218" font-size="12" fill="#191919">15</text>
+<text x="180" y="259" font-size="12" text-anchor="end" fill="#191919">Devstral Small 2 24B @ 256K</text>
+<path d="M190 238h14.3q4 0 4 4v8q0 4 -4 4h-14.3z" fill="#f47230"/>
+<text x="214.3" y="250" font-size="12" fill="#191919">3.5</text>
+<path d="M190 256h36.6q4 0 4 4v8q0 4 -4 4h-36.6z" fill="#257de0"/>
+<text x="236.6" y="268" font-size="12" fill="#191919">7.8</text>
+<line x1="190" y1="82" x2="190" y2="290" stroke="#d0d0d0"/></svg>

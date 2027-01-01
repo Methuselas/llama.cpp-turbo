@@ -1,3 +1,110 @@
+# llama.cpp Turbo
+
+**An experimental fork of [llama.cpp](https://github.com/ggml-org/llama.cpp), built for [TesseractUI](https://methuselas.github.io/TesseractUI_Docs/).** Yes, that is a shameless plug.
+
+The goal is more output from the models you already run, on big cards and on lower-end machines: use the GPU, system memory, SSD and CPU together.
+
+> **This code is experimental and NOT optimized.** It has been tested on one machine: Windows, one RTX 4090, CUDA 13.5. Nothing has been measured on lower-end hardware yet. Expect bugs. If you want a dependable llama.cpp, use [upstream](https://github.com/ggml-org/llama.cpp).
+
+**To the llama.cpp maintainers and contributors: what is ours is yours.** Turbo is a separate project, under the same MIT license. Take anything here that you want to integrate.
+
+## What is different from upstream
+
+Based on upstream commit [`9965d267d`](https://github.com/ggml-org/llama.cpp/commit/9965d267d).
+
+**K/V cache bigger than the GPU (CUDA)**
+- `--kv-device-limit N` keeps at most N MiB of K/V on each GPU and puts the rest in pinned host memory that the GPU reads directly. The output stays exact.
+- `--kv-mapped-limit N` fails the load if that would need more than N MiB of host memory.
+- `--kv-staging N` copies the host K/V into a GPU buffer for flash attention, which is much faster than reading it in place.
+- Only the K/V cells that the attention selects are copied, for models with sparse attention.
+- `--fit` counts the host K/V, so it keeps more of the model on the GPU.
+- Fixed: very slow writes of quantized K/V into host memory, and a load failure when all K/V went to the host.
+- QSA models (Qwen4): the search index gets GPU memory before the K/V does. It helps only if `--kv-device-limit` has room for both.
+- Optional GPU cache for host K/V blocks: set `GGML_CUDA_KV_CACHE_MIB` (size per layer). Off by default.
+
+**Speculative decoding**
+- Fixed: on hybrid models (with a running state), n-gram drafts longer than the MTP length made the server save that state and decode again after every miss. This is what makes the file edit numbers below jump.
+
+**Vision**
+- `MTMD_STREAM_WEIGHTS=1` keeps the image projector off the GPU and streams it. `=mmap` streams it from the model file.
+
+**Speed and tooling**
+- CUDA fuses MUL_MAT, SCALE and SILU into one kernel (a small gain, about 1.6% on Qwen4).
+- `scripts/build-windows-cuda.ps1` builds for chosen GPU architectures.
+- New tests for mapped buffers and K/V placement.
+
+The MoE expert cache (`--moe-cache-mib`) is upstream work, not ours.
+
+## Benchmarks
+
+Upstream and Turbo built from the same base commit with the same compiler, run with the same flags, each prompt once on a fresh server. RTX 4090 (24 GB), 127 GB RAM, q8_0 K/V, one slot. These are single runs: treat differences under about 10% as noise.
+
+### Where Turbo is faster: editing with drafting on
+
+![Editing a file with drafting on](docs/turbo/edit-drafting.svg)
+
+The gain is on the hybrid models (Qwen4, Qwen3.8, Qwen3.5). The other five tie. Drafting here is `--spec-type draft-mtp,ngram-simple` on the Qwen4 and Qwen3.8 MTP models, and `ngram-simple` on the rest, with `--spec-ngram-simple-size-n 6 --spec-ngram-simple-size-m 15`.
+
+### Where it is the same: drafting off
+
+![Writing a story with drafting off](docs/turbo/no-drafting.svg)
+
+### When the context does not fit the card
+
+Upstream runs with its default `--fit`, which moves layers or experts to the CPU. Turbo moves K/V to host memory instead (`--kv-device-limit 1024 --kv-staging 512`).
+
+![Huge context, short chat](docs/turbo/big-short.svg)
+
+![Huge context after a long prompt](docs/turbo/big-long.svg)
+
+**Turbo does not always win here.** Qwen3 Coder 30B replies more slowly than upstream once the context fills, because every token reads the whole K/V over PCIe. Sparse attention (Qwen4) reads only a few blocks, so it wins in both cases. Prompt reading is faster on all four.
+
+The 1 GB cap leaves GPU memory unused. A larger cap helped the reply after the prompt on two of the three models we retried, and not always the short chat, so tune it for your model.
+
+| Model | Measured | Upstream | Turbo, 1 GB cap | Turbo, 5.5-6 GB cap |
+| --- | --: | --: | --: | --: |
+| Qwen4 35B A3B @ 524K | reply, empty context | 65 | 128 | - |
+| Qwen4 35B A3B @ 524K | reply after the prompt | 77 | 107 | - |
+| Qwen4 35B A3B @ 524K | reading the prompt | 1020 | 6353 | - |
+| Qwen3.8 27B @ 256K | reply, empty context | 10 | 46 | 40 |
+| Qwen3.8 27B @ 256K | reply after the prompt | 9.7 | 16 | 24 |
+| Qwen3.8 27B @ 256K | reading the prompt | 1208 | 2631 | 2590 |
+| Qwen3 Coder 30B @ 256K | reply, empty context | 45 | 134 | 144 |
+| Qwen3 Coder 30B @ 256K | reply after the prompt | 44 | 15 | 21 |
+| Qwen3 Coder 30B @ 256K | reading the prompt | 614 | 4619 | 3767 |
+| Devstral Small 2 24B @ 256K | reply, empty context | 5.4 | 38 | 18 |
+| Devstral Small 2 24B @ 256K | reply after the prompt | 3.5 | 7.8 | 6.9 |
+| Devstral Small 2 24B @ 256K | reading the prompt | 615 | 2369 | 1494 |
+
+<details>
+<summary>All results with everything on the card (upstream / Turbo, tokens per second)</summary>
+
+| Model | No drafting, story | No drafting, edit | Drafting, story | Drafting, edit |
+| --- | --: | --: | --: | --: |
+| Qwen4 35B A3B | 153 / 152 | 150 / 149 | 158 / 156 | 227 / 486 |
+| Qwen3.8 27B | 51 / 49 | 50 / 50 | 78 / 78 | 123 / 294 |
+| Qwen3.5 9B | 93 / 94 | 93 / 94 | 94 / 91 | 283 / 521 |
+| Qwen3 Coder 30B | 213 / 240 | 228 / 228 | 228 / 239 | 507 / 538 |
+| Devstral Small 2 24B | 48 / 48 | 47 / 47 | 48 / 48 | 239 / 241 |
+| Gemma 4 26B | 161 / 160 | 155 / 159 | 161 / 160 | 535 / 540 |
+| gpt-oss 20B | 236 / 237 | 233 / 237 | 232 / 235 | 466 / 470 |
+| Llama 3.1 8B | 98 / 99 | 98 / 98 | 98 / 99 | 462 / 458 |
+
+</details>
+
+The replies were not compared in full. Their openings match between the two builds when everything is on the card, except one drafting run on Qwen4. With a context too big for the card the two builds place the work differently, and several replies are worded differently.
+
+## Not tested yet
+
+- Linux, macOS, AMD and multi-GPU
+- The K/V block cache with state save and load, context shift or parallel slots
+- The new fused kernel in `test-backend-ops`
+- Any machine smaller than a 24 GB RTX 4090
+
+---
+
+Everything below is the upstream llama.cpp README. llama.cpp is the work of [its authors](https://github.com/ggml-org/llama.cpp/blob/master/AUTHORS) under the [MIT license](LICENSE).
+
 # llama.cpp
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)

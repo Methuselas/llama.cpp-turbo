@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="504" viewBox="0 0 860 504" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="860" height="504" rx="8" fill="#ffffff"/>
+<text x="16" y="28" font-size="17" font-weight="600" fill="#191919">Editing a file, drafting on</text>
+<text x="16" y="48" font-size="12" fill="#666666">Generated tokens per second, higher is better. RTX 4090, 48K context.</text>
+<rect x="16" y="62" width="11" height="11" rx="2" fill="#f47230"/><text x="33" y="72" font-size="12" fill="#191919">llama.cpp (upstream)</text>
+<rect x="206" y="62" width="11" height="11" rx="2" fill="#257de0"/><text x="223" y="72" font-size="12" fill="#191919">llama.cpp Turbo</text>
+<text x="180" y="109" font-size="12" text-anchor="end" fill="#191919">Qwen4 35B A3B</text>
+<path d="M190 88h231.4q4 0 4 4v8q0 4 -4 4h-231.4z" fill="#f47230"/>
+<text x="431.4" y="100" font-size="12" fill="#191919">227</text>
+<path d="M190 106h500.4q4 0 4 4v8q0 4 -4 4h-500.4z" fill="#257de0"/>
+<text x="700.4" y="118" font-size="12" fill="#191919">486</text>
+<text x="180" y="159" font-size="12" text-anchor="end" fill="#191919">Qwen3.8 27B</text>
+<path d="M190 138h123.7q4 0 4 4v8q0 4 -4 4h-123.7z" fill="#f47230"/>
+<text x="323.7" y="150" font-size="12" fill="#191919">123</text>
+<path d="M190 156h300.8q4 0 4 4v8q0 4 -4 4h-300.8z" fill="#257de0"/>
+<text x="500.8" y="168" font-size="12" fill="#191919">294</text>
+<text x="180" y="209" font-size="12" text-anchor="end" fill="#191919">Qwen3.5 9B</text>
+<path d="M190 188h289.9q4 0 4 4v8q0 4 -4 4h-289.9z" fill="#f47230"/>
+<text x="489.9" y="200" font-size="12" fill="#191919">283</text>
+<path d="M190 206h536.5q4 0 4 4v8q0 4 -4 4h-536.5z" fill="#257de0"/>
+<text x="736.5" y="218" font-size="12" fill="#191919">521</text>
+<text x="180" y="259" font-size="12" text-anchor="end" fill="#191919">Qwen3 Coder 30B</text>
+<path d="M190 238h522.0q4 0 4 4v8q0 4 -4 4h-522.0z" fill="#f47230"/>
+<text x="722.0" y="250" font-size="12" fill="#191919">507</text>
+<path d="M190 256h553.9q4 0 4 4v8q0 4 -4 4h-553.9z" fill="#257de0"/>
+<text x="753.9" y="268" font-size="12" fill="#191919">538</text>
+<text x="180" y="309" font-size="12" text-anchor="end" fill="#191919">Devstral Small 2 24B</text>
+<path d="M190 288h243.8q4 0 4 4v8q0 4 -4 4h-243.8z" fill="#f47230"/>
+<text x="443.8" y="300" font-size="12" fill="#191919">239</text>
+<path d="M190 306h246.4q4 0 4 4v8q0 4 -4 4h-246.4z" fill="#257de0"/>
+<text x="446.4" y="318" font-size="12" fill="#191919">241</text>
+<text x="180" y="359" font-size="12" text-anchor="end" fill="#191919">Gemma 4 26B</text>
+<path d="M190 338h550.4q4 0 4 4v8q0 4 -4 4h-550.4z" fill="#f47230"/>
+<text x="750.4" y="350" font-size="12" fill="#191919">535</text>
+<path d="M190 356h556.0q4 0 4 4v8q0 4 -4 4h-556.0z" fill="#257de0"/>
+<text x="756.0" y="368" font-size="12" fill="#191919">540</text>
+<text x="180" y="409" font-size="12" text-anchor="end" fill="#191919">gpt-oss 20B</text>
+<path d="M190 388h479.5q4 0 4 4v8q0 4 -4 4h-479.5z" fill="#f47230"/>
+<text x="679.5" y="400" font-size="12" fill="#191919">466</text>
+<path d="M190 406h482.9q4 0 4 4v8q0 4 -4 4h-482.9z" fill="#257de0"/>
+<text x="682.9" y="418" font-size="12" fill="#191919">470</text>
+<text x="180" y="459" font-size="12" text-anchor="end" fill="#191919">Llama 3.1 8B</text>
+<path d="M190 438h475.6q4 0 4 4v8q0 4 -4 4h-475.6z" fill="#f47230"/>
+<text x="675.6" y="450" font-size="12" fill="#191919">462</text>
+<path d="M190 456h470.4q4 0 4 4v8q0 4 -4 4h-470.4z" fill="#257de0"/>
+<text x="670.4" y="468" font-size="12" fill="#191919">458</text>
+<line x1="190" y1="82" x2="190" y2="490" stroke="#d0d0d0"/></svg>
