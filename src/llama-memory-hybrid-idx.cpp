@@ -16,6 +16,33 @@
 // llama_memory_hybrid_idx
 //
 
+// hparams_idx is the member that the cache keeps a reference to, it is a copy of the model hparams
+static std::unique_ptr<llama_kv_cache> llama_memory_hybrid_idx_make_cache(
+        const llama_model & model, llama_hparams & hparams_idx, bool no_alloc, ggml_type type_k, ggml_type type_v, bool v_trans,
+        uint32_t kv_size, uint32_t n_swa, llama_swa_type swa_type, uint32_t n_seq_max, llama_kv_offload offload, bool unified,
+        const llama_memory_hybrid::layer_filter_cb & filter_idx) {
+    // MQA with a single key head of indexer_head_size, as llama_kv_cache_dsa shapes its own
+    std::fill(hparams_idx.n_head_kv_arr.begin(), hparams_idx.n_head_kv_arr.end(), 1);
+    // a k-pool indexer caches its per-token rows and the pooled key side by side
+    // (glm5-next: key | gate | pooled, qwen4exp: key | pooled)
+    hparams_idx.n_embd_head_k_full = model.hparams.indexer_head_size * (model.hparams.indexer_kpool > 0 ? model.hparams.indexer_kpool_row : 1);
+
+    // the cached indexer keys are raw, rotation happens after pooling at read time, so a
+    // K-shift must not rotate them while the stream copies in the same update still apply
+    hparams_idx.rope_type = LLAMA_ROPE_TYPE_NONE;
+
+    // fool llama_kv_cache into thinking this is a MLA cache, so it won't cache V tensors
+    hparams_idx.n_embd_head_k_mla_impl = model.hparams.indexer_head_size;
+    hparams_idx.n_embd_head_v_mla_impl = model.hparams.indexer_head_size;
+
+    LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
+
+    return std::make_unique<llama_kv_cache>(
+        model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
+        kv_size, n_seq_max, n_swa, swa_type,
+        nullptr, filter_idx, nullptr, nullptr, "idx_");
+}
+
 llama_memory_hybrid_idx::llama_memory_hybrid_idx(
         const llama_model & model,
                      bool   no_alloc,
@@ -42,36 +69,16 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
     const layer_filter_cb & filter_idx,
                const char * attn_mmap_dir,
     const layer_filter_cb & filter_attn_mmap) :
+    llama_memory_hybrid_idx_cache{model.hparams, filter_idx == nullptr ? nullptr :
+        llama_memory_hybrid_idx_make_cache(model, hparams_idx, no_alloc, type_k, type_v, v_trans, kv_size, n_swa, swa_type,
+            n_seq_max, offload, unified, filter_idx)},
     llama_memory_hybrid(
         model,
         no_alloc,
         type_k, type_v, v_trans, kv_size, n_swa, swa_type,
         type_r, type_s, rs_size,
         n_seq_max, n_rs_seq, rs_replay, offload, unified,
-        filter_attn, filter_recr, attn_mmap_dir, filter_attn_mmap),
-    hparams_idx(model.hparams),
-    mem_idx(filter_idx == nullptr ? nullptr : [&] {
-        // MQA with a single key head of indexer_head_size, as llama_kv_cache_dsa shapes its own
-        std::fill(hparams_idx.n_head_kv_arr.begin(), hparams_idx.n_head_kv_arr.end(), 1);
-        // a k-pool indexer caches its per-token rows and the pooled key side by side
-        // (glm5-next: key | gate | pooled, qwen4exp: key | pooled)
-        hparams_idx.n_embd_head_k_full = model.hparams.indexer_head_size * (model.hparams.indexer_kpool > 0 ? model.hparams.indexer_kpool_row : 1);
-
-        // the cached indexer keys are raw, rotation happens after pooling at read time, so a
-        // K-shift must not rotate them while the stream copies in the same update still apply
-        hparams_idx.rope_type = LLAMA_ROPE_TYPE_NONE;
-
-        // fool llama_kv_cache into thinking this is a MLA cache, so it won't cache V tensors
-        hparams_idx.n_embd_head_k_mla_impl = model.hparams.indexer_head_size;
-        hparams_idx.n_embd_head_v_mla_impl = model.hparams.indexer_head_size;
-
-        LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
-
-        return new llama_kv_cache(
-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
-            kv_size, n_seq_max, n_swa, swa_type,
-            nullptr, filter_idx, nullptr, nullptr, "idx_");
-    }()) {}
+        filter_attn, filter_recr, attn_mmap_dir, filter_attn_mmap) {}
 
 llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
     // note: repeats llama_memory_hybrid::init_batch, as the indexer needs the attention slot infos that the base context hides

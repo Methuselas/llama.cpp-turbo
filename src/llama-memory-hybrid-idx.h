@@ -14,7 +14,17 @@
 // llama_memory_hybrid plus a third cache with one indexer key per token, for block-sparse attention (qwen4exp QSA)
 // the indexer is a side buffer over the attention cells: same size, padding, streams and slots, so cell j is one token in both
 
-class llama_memory_hybrid_idx : public llama_memory_hybrid {
+// the indexer cache is a base class, so it is made before the K/V caches
+// with a K/V device limit it takes device memory first: all of it is read for every token, attention reads only a few blocks
+struct llama_memory_hybrid_idx_cache {
+    // the indexer cache holds one key head per layer, so it needs its own hparams:
+    // llama_kv_cache keeps a reference to what it is given
+    llama_hparams hparams_idx;
+
+    const std::unique_ptr<llama_kv_cache> mem_idx;
+};
+
+class llama_memory_hybrid_idx : private llama_memory_hybrid_idx_cache, public llama_memory_hybrid {
 public:
     llama_memory_hybrid_idx(
         const llama_model & model,
@@ -125,12 +135,6 @@ private:
     // forget seq_id (all of it if seq_id < 0) in every cache at once, so a failed restore cannot leave the caches out of step
     // seq_id < 0 drops the whole context, as the caches themselves do on a failed restore
     void state_drop(llama_seq_id seq_id);
-
-    // the indexer cache holds one key head per layer, so it needs its own hparams:
-    // llama_kv_cache keeps a reference to what it is given
-    llama_hparams hparams_idx;
-
-    const std::unique_ptr<llama_kv_cache> mem_idx;
 
     // unique_ptr because kpool_layout is incomplete here
     std::unique_ptr<kpool_layout> kpool_lay;
