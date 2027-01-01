@@ -436,7 +436,17 @@ struct common_params_speculative {
                    t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
         });
 
-        return needs_rs_seq ? draft.n_max : 0u;
+        uint32_t res = needs_rs_seq ? draft.n_max : 0u;
+
+        // a longer draft than this needs a state checkpoint and, if rejected, a second decode
+        for (auto t : types) {
+            if (t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD)     res = std::max(res, (uint32_t) std::max(0, ngram_mod.n_max));
+            if (t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE)  res = std::max(res, (uint32_t) ngram_simple.size_m);
+            if (t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K)   res = std::max(res, (uint32_t) ngram_map_k.size_m);
+            if (t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V) res = std::max(res, (uint32_t) ngram_map_k4v.size_m);
+        }
+
+        return res;
     }
 };
 
