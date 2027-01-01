@@ -1891,7 +1891,14 @@ void llama_kv_cache_dsv4::refill_comp_mirrors() {
             ggml_tensor * t_dst = kv->get_k_storage(il);
             GGML_ASSERT(t_src->type == t_dst->type && ggml_are_same_shape(t_src, t_dst));
 
-            ggml_backend_tensor_copy(t_src, t_dst);
+            if (ggml_backend_buffer_is_host(t_src->buffer)) {
+                // device-mapped memory: tensor_get waits for the device writes, tensor_copy does not
+                std::vector<uint8_t> data(ggml_nbytes(t_src));
+                ggml_backend_tensor_get(t_src, data.data(), 0, data.size());
+                ggml_backend_tensor_set(t_dst, data.data(), 0, data.size());
+            } else {
+                ggml_backend_tensor_copy(t_src, t_dst);
+            }
         }
     }
 }

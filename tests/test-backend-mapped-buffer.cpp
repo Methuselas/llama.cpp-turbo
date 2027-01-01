@@ -27,7 +27,8 @@ static void test_device(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft_
     ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
     CHECK(backend != nullptr);
     CHECK(ggml_backend_supports_buft(backend, buft_mapped));
-    CHECK(!ggml_backend_buft_is_host(buft_mapped));
+    CHECK(ggml_backend_buft_is_host(buft_mapped));
+    CHECK(ggml_backend_buft_get_device(buft_mapped) == dev);
 
     // another device of the same backend must not accept the buffer
     ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);

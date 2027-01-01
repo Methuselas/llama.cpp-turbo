@@ -1,6 +1,8 @@
 // KV cache split between device memory and mapped host memory: same output, budgets respected, bad settings refused.
 
+#include "../common/fit.h"
 #include "../src/llama-ext.h"
+#include "../src/llama-kv-placement.h"
 #include "ggml-backend.h"
 #include "llama.h"
 #include "llama-cpp.h"
@@ -97,7 +99,8 @@ struct usage {
 static usage get_usage(const llama_context * ctx) {
     usage res;
     for (const auto & [buft, mb] : llama_get_memory_breakdown(ctx)) {
-        if (strstr(ggml_backend_buft_name(buft), "_Mapped") && !ggml_backend_buft_is_host(buft)) {
+        // device-mapped memory is host memory with a device, CPU_Mapped has none
+        if (strstr(ggml_backend_buft_name(buft), "_Mapped") && ggml_backend_buft_get_device(buft) != nullptr) {
             res.mapped += mb.context;
         } else if (!ggml_backend_buft_is_host(buft)) {
             res.device += mb.context;
@@ -106,10 +109,59 @@ static usage get_usage(const llama_context * ctx) {
     return res;
 }
 
+// the placement rules need no device
+static void test_placement() {
+    const auto throws = [](size_t limit, size_t mapped, size_t staging, bool offload) {
+        llama_kv_placement p;
+        try {
+            p.init(limit, mapped, staging, offload);
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(!throws(0, 0, 0, false));
+    CHECK( throws(0, 0, 1, true));  // staging without a limit
+    CHECK( throws(10, 0, 11, true));
+    CHECK( throws(0, 1, 0, true));  // mapped limit without a device limit
+    CHECK( throws(10, 0, 0, false));
+
+    int a = 0, b = 0;
+    ggml_backend_dev_t dev_a = (ggml_backend_dev_t) &a;
+    ggml_backend_dev_t dev_b = (ggml_backend_dev_t) &b;
+
+    llama_kv_placement p;
+    p.init(100, 60, 20, true);
+
+    auto l = p.place_layer(dev_a, 40, 40);
+    CHECK(!l.k_mapped && !l.v_mapped);
+    l = p.place_layer(dev_a, 40, 0);
+    CHECK(l.k_mapped && !l.v_mapped);
+    l = p.place_layer(dev_b, 80, 1); // the limit is per device
+    CHECK(!l.k_mapped && l.v_mapped);
+    CHECK(p.has_mapped(dev_a) && p.has_mapped(dev_b));
+    CHECK(p.device_total() == 160 && p.mapped_total() == 41 && p.mapped_layer_max() == 40);
+
+    bool refused = false;
+    try {
+        p.place_layer(dev_a, 20, 0);
+    } catch (const std::runtime_error &) {
+        refused = true;
+    }
+    CHECK(refused);
+
+    // without staging the whole limit is for the K/V
+    p.reset(false);
+    l = p.place_layer(dev_a, 50, 50);
+    CHECK(!l.k_mapped && !l.v_mapped && p.staging_size() == 0 && p.staging_requested() == 20);
+}
+
 static void test_model(ggml_backend_dev_t dev, const char * path);
 
 int main(int argc, char ** argv) {
     CHECK(argc > 2 && std::string(argv[1]) == "-m");
+
+    test_placement();
 
     ggml_backend_load_all();
     ggml_backend_dev_t dev = nullptr;
@@ -189,8 +241,56 @@ static void test_model(ggml_backend_dev_t dev, const char * path) {
         s.limit = s.staging = kv_size;
         llama_context_ptr ctx = make(model.get(), s);
         CHECK(ctx);
-        CHECK(get_usage(ctx.get()).device == 0);
+        CHECK(get_usage(ctx.get()).device == kv_size && get_usage(ctx.get()).mapped == 0);
         CHECK(decode(ctx.get(), 100, 0, 8) == expected);
+    }
+
+    // clear, sequence copy and removal work the same over a split cache
+    {
+        settings device, split;
+        device.n_seq = split.n_seq = 2;
+        split.limit   = kv_size;
+        split.staging = kv_size / 2;
+        const auto run = [&](const settings & s) {
+            llama_context_ptr ctx = make(model.get(), s);
+            CHECK(ctx);
+            decode(ctx.get(), 100, 0, 4);
+            llama_memory_clear(llama_get_memory(ctx.get()), true);
+            std::vector<float> res = decode(ctx.get(), 100, 0, 4);
+            llama_memory_seq_rm(llama_get_memory(ctx.get()), 1, -1, -1);
+            llama_memory_seq_cp(llama_get_memory(ctx.get()), 0, 1, -1, -1);
+            const std::vector<float> next = decode(ctx.get(), 20, 104, 4, 2);
+            res.insert(res.end(), next.begin(), next.end());
+            return res;
+        };
+        CHECK(run(split) == run(device));
+    }
+
+    // --fit shrinks the context to what kv_mapped_limit allows
+    {
+        llama_model_kv_override overrides[2] = {};
+        char arch[64] = {};
+        CHECK(llama_model_meta_val_str(model.get(), "general.architecture", arch, sizeof(arch)) > 0);
+        snprintf(overrides[0].key, sizeof(overrides[0].key), "%s.context_length", arch);
+        overrides[0].tag     = LLAMA_KV_OVERRIDE_TYPE_INT;
+        overrides[0].val_i64 = 65536;
+
+        llama_model_params fit_mparams = mparams;
+        fit_mparams.no_alloc     = false;
+        fit_mparams.load_mode    = llama_model_default_params().load_mode;
+        fit_mparams.kv_overrides = overrides;
+
+        llama_context_params fit_cparams = llama_context_default_params();
+        fit_cparams.n_ctx           = 0;
+        fit_cparams.kv_device_limit = kv_size / 2;
+        fit_cparams.kv_mapped_limit = kv_size * 2; // about 2.5 times the 8192 cells of kv_size
+
+        std::vector<float> tensor_split(llama_max_devices(), 0.0f);
+        std::vector<llama_model_tensor_buft_override> buft_overrides(llama_max_tensor_buft_overrides());
+        std::vector<size_t> margins(llama_max_devices(), 64 * MiB);
+        CHECK(common_fit_params({ path }, &fit_mparams, &fit_cparams, tensor_split.data(), buft_overrides.data(),
+                margins.data(), 1024, nullptr, GGML_LOG_LEVEL_ERROR) == COMMON_PARAMS_FIT_STATUS_SUCCESS);
+        CHECK(fit_cparams.n_ctx > 8192 && fit_cparams.n_ctx < 65536);
     }
 
     // states move between placements
@@ -220,6 +320,15 @@ static void test_model(ggml_backend_dev_t dev, const char * path) {
         settings s;
         s.staging = 1 * MiB;
         CHECK(!make(model.get(), s)); // no limit
+        s = {};
+        s.mapped = 1 * MiB;
+        CHECK(!make(model.get(), s)); // no device limit, the mapped limit would do nothing
+        s = {};
+        s.limit   = 1 * MiB;
+        s.offload = false;
+        CHECK(!make(model.get(), s)); // K/V are not on the device, the limit would do nothing
+        s = {};
+        s.staging = 1 * MiB;
         s.limit = 1 * MiB - 1;
         CHECK(!make(model.get(), s)); // more than the limit
         s.limit   = 32 * MiB;

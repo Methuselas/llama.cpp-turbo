@@ -279,6 +279,54 @@ common_device_memory_data_vec common_get_device_memory_data(
     return ret;
 }
 
+// kv_mapped_limit refuses a context that needs more host memory, so --fit looks for the largest context that loads
+// returns 0 if the context of the model loads as it is
+static uint32_t common_fit_kv_mapped_cap(
+        const std::vector<std::string> & paths_model, const llama_model_params * mparams, llama_context_params * cparams,
+        uint32_t n_ctx_min, uint32_t n_streams, ggml_log_level log_level) {
+    const uint32_t align = 256 * n_streams;
+
+    uint32_t hp_nct = 0;
+    const auto measure = [&](uint32_t n_ctx) {
+        std::vector<ggml_backend_dev_t> devs;
+        uint32_t ngl = 0;
+        uint32_t nsk = 0;
+        uint32_t nex = 0;
+        cparams->n_ctx = n_ctx;
+        common_get_device_memory_data_impl(paths_model, mparams, cparams, devs, ngl, nsk, hp_nct, nex, nullptr, log_level);
+    };
+    const auto loads = [&](uint32_t n_ctx) {
+        try {
+            measure(n_ctx);
+            return true;
+        } catch (const std::runtime_error &) {
+            return false;
+        }
+    };
+
+    // if the smallest context does not load, the error goes to the caller
+    uint32_t lo = (uint32_t) std::min<uint64_t>(std::max<uint64_t>(uint64_t(n_ctx_min) * n_streams, align), UINT32_MAX - align);
+    measure(lo);
+
+    uint32_t hi = (uint32_t) std::min<uint64_t>(uint64_t(hp_nct) * n_streams, UINT32_MAX);
+    if (hi <= lo || loads(hi)) {
+        cparams->n_ctx = 0;
+        return 0;
+    }
+
+    while (hi - lo > align) {
+        const uint32_t mid = lo + std::max((hi - lo) / 2 / align, 1u) * align;
+        if (loads(mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+
+    cparams->n_ctx = 0;
+    return lo;
+}
+
 static void common_params_fit_impl(
         const std::vector<std::string> & paths_model, struct llama_model_params * mparams, struct llama_context_params * cparams,
         float * tensor_split, struct llama_model_tensor_buft_override * tensor_buft_overrides,
@@ -385,11 +433,20 @@ static void common_params_fit_impl(
 
     // step 1: get data for default parameters and check whether any changes are necessary in the first place
 
+    uint32_t n_ctx_cap = 0;
+    if (n_ctx_auto && cparams->kv_mapped_limit > 0 && n_ctx_min != UINT32_MAX) {
+        n_ctx_cap = common_fit_kv_mapped_cap(paths_model, mparams, cparams, n_ctx_min, n_streams, log_level);
+        if (n_ctx_cap > 0) {
+            LOG_TRC("%s: kv_mapped_limit allows a context size of %" PRIu32 "\n", __func__, n_ctx_cap);
+            cparams->n_ctx = n_ctx_cap;
+        }
+    }
+
     LOG_TRC("%s: getting device memory data for initial parameters:\n", __func__);
     dmds_t dmds_full = common_get_device_memory_data_impl(paths_model, mparams, cparams, devs, hp_ngl, hp_nsk, hp_nct, hp_nex, nullptr, log_level);
 
     // saturate instead of overflowing, this also preserves the UINT32_MAX sentinel of n_ctx_min:
-    const uint32_t n_ctx_max       = (uint32_t) std::min<uint64_t>(uint64_t(hp_nct)    * n_streams, UINT32_MAX);
+    const uint32_t n_ctx_max       = n_ctx_cap > 0 ? n_ctx_cap : (uint32_t) std::min<uint64_t>(uint64_t(hp_nct) * n_streams, UINT32_MAX);
     const uint32_t n_ctx_min_total = (uint32_t) std::min<uint64_t>(uint64_t(n_ctx_min) * n_streams, UINT32_MAX);
 
     // llama_context would use only hp_nct in total for n_ctx == 0, resolve the context before measuring anything else:

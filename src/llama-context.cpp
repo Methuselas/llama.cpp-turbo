@@ -228,18 +228,8 @@ llama_context::llama_context(
     cparams.embeddings_nextn        = false;
     cparams.embeddings_nextn_masked = false;
     cparams.offload_kqv             = params.offload_kqv;
-    kv_placement.device_limit       = params.kv_device_limit;
-    kv_placement.mapped_limit       = params.kv_mapped_limit;
-    kv_placement.staging_size       = params.kv_staging_size;
+    kv_placement.init(params.kv_device_limit, params.kv_mapped_limit, params.kv_staging_size, params.offload_kqv);
     cparams.offload_kqv.placement   = &kv_placement;
-    if (params.kv_staging_size > 0) {
-        if (!params.offload_kqv || params.kv_device_limit == 0) {
-            throw std::runtime_error("kv_staging_size needs a KV cache offload with kv_device_limit");
-        }
-        if (params.kv_staging_size > params.kv_device_limit) {
-            throw std::runtime_error("kv_staging_size is part of kv_device_limit and must not exceed it");
-        }
-    }
     cparams.no_perf                 = params.no_perf;
 
     // +1: id n_layer() taps the output of the last layer ("input" of the head)
@@ -630,7 +620,7 @@ llama_context::llama_context(
             /*.no_alloc  =*/ model.no_alloc(),
         };
 
-        kv_placement.reset();
+        kv_placement.reset(cparams.flash_attn);
         memory.reset(model.create_memory(params_mem, cparams));
 
         // a model whose memory keeps no layer in the file does not support it (the draft heads may have none)
@@ -1285,7 +1275,7 @@ void llama_context::sched_reserve() {
         LLAMA_LOG_INFO("%s: flash attention disabled, recreating the memory with transposed V\n", __func__);
         mctx.reset();
         memory.reset();
-        kv_placement.reset();
+        kv_placement.reset(cparams.flash_attn);
         memory.reset(model.create_memory(params_mem, cparams));
         mctx = memory->init_full();
         if (!mctx) {
@@ -1467,25 +1457,22 @@ void llama_context::kv_staging_reserve() {
     }
     kv_staging_ready = true;
 
-    const size_t size = kv_placement.staging_size;
+    const size_t size = kv_placement.staging_size();
     if (size == 0) {
+        if (kv_placement.staging_requested() > 0) {
+            LLAMA_LOG_WARN("%s: staging needs flash attention, no staging buffer, the whole device limit is for the K/V\n", __func__);
+        }
         return;
     }
-    // experiment only: an MTP draft context that reads the K/V of the target owns none, so it finds nothing mapped and reads them directly
-    static const bool stage_shared = getenv("LLAMA_EXP_STAGE_SHARED_KV") != nullptr;
-    const bool force = stage_shared && cparams.ctx_other != nullptr && kv_placement.mapped_total() == 0;
-    if (kv_placement.mapped_total() == 0 && !force) {
-        LLAMA_LOG_INFO("%s: all K/V are in device memory, no staging buffer needed\n", __func__);
-        return;
-    }
-    if (!cparams.flash_attn) {
-        LLAMA_LOG_WARN("%s: staging needs flash attention, the K/V in host memory are read directly (slow)\n", __func__);
+    if (kv_placement.mapped_total() == 0) {
+        // also a draft context that reads the K/V of its target: it places none, so it reads the host memory of the target directly
+        LLAMA_LOG_INFO("%s: this context placed no K/V in host memory, no staging buffer needed\n", __func__);
         return;
     }
 
     for (auto & backend : backends) {
         ggml_backend_dev_t dev = ggml_backend_get_device(backend.get());
-        if (force ? ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU : kv_placement.mapped_used.find(dev) == kv_placement.mapped_used.end()) {
+        if (!kv_placement.has_mapped(dev)) {
             continue;
         }
 
@@ -1512,9 +1499,9 @@ void llama_context::kv_staging_reserve() {
         kv_staging_bufs.push_back(std::move(buf));
     }
 
-    if (kv_placement.mapped_layer_max > size) {
+    if (kv_placement.mapped_layer_max() > size) {
         LLAMA_LOG_WARN("%s: a full KV cache needs a %.2f MiB staging buffer, attention that needs more than %.2f MiB reads host memory directly (slow)\n",
-                __func__, kv_placement.mapped_layer_max/1024.0/1024.0, size/1024.0/1024.0);
+                __func__, kv_placement.mapped_layer_max()/1024.0/1024.0, size/1024.0/1024.0);
     }
 }
 
