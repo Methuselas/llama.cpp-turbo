@@ -5,6 +5,7 @@
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -182,8 +183,9 @@ enum kv_layout {
 
 // one attention op over K/V in buft_kv, evaluated often enough to launch a captured CUDA graph,
 // with new K/V before the last evaluation
-static std::vector<float> attention(ggml_backend_t backend, ggml_backend_buffer_type_t buft_kv, ggml_type type, kv_layout layout) {
-    const int n_embd = 64, n_batch = 4, n_head = 4, n_kv = 512;
+// with rows, the attention reads only a list of the cells
+static std::vector<float> attention(ggml_backend_t backend, ggml_backend_buffer_type_t buft_kv, ggml_type type, kv_layout layout, bool rows = false) {
+    const int n_embd = 64, n_batch = 4, n_head = 4, n_kv = 512, n_rows = 64;
     ggml_init_params params = { 32 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
 
     std::vector<float> vk(n_embd * n_head * n_kv), vv(vk.size()), vq(n_embd * n_batch * n_head);
@@ -210,8 +212,23 @@ static std::vector<float> attention(ggml_backend_t backend, ggml_backend_buffer_
 
     ggml_context_ptr ctx_q(ggml_init(params));
     ggml_tensor * q = ggml_new_tensor_3d(ctx_q.get(), GGML_TYPE_F32, n_embd, n_batch, n_head);
+    ggml_tensor * kv_rows = rows ? ggml_new_tensor_2d(ctx_q.get(), GGML_TYPE_I32, n_rows, 1)       : nullptr;
+    ggml_tensor * mask    = rows ? ggml_new_tensor_2d(ctx_q.get(), GGML_TYPE_F16, n_rows, n_batch) : nullptr;
     ggml_backend_buffer_ptr buf_q(ggml_backend_alloc_ctx_tensors(ctx_q.get(), backend));
     ggml_backend_tensor_set(q, vq.data(), 0, ggml_nbytes(q));
+    if (rows) {
+        // scattered cells, the last entry is padding
+        std::vector<int32_t> vr(n_rows);
+        std::vector<ggml_fp16_t> vm(n_rows * n_batch, ggml_fp32_to_fp16(0.0f));
+        for (int i = 0; i < n_rows; i++) {
+            vr[i] = i == n_rows - 1 ? -1 : (i * 37) % n_kv;
+        }
+        for (int i = 0; i < n_batch; i++) {
+            vm[i * n_rows + n_rows - 1] = ggml_fp32_to_fp16(-INFINITY);
+        }
+        ggml_backend_tensor_set(kv_rows, vr.data(), 0, ggml_nbytes(kv_rows));
+        ggml_backend_tensor_set(mask, vm.data(), 0, ggml_nbytes(mask));
+    }
 
     // the same view and permute layout the KV cache uses
     ggml_context_ptr ctx_graph(ggml_init(params));
@@ -221,7 +238,12 @@ static std::vector<float> attention(ggml_backend_t backend, ggml_backend_buffer_
     };
     ggml_tensor * kq  = view(k);
     ggml_tensor * vq2 = layout == KV_SAME ? kq : view(layout == KV_VIEW ? k : v);
-    ggml_tensor * out = ggml_flash_attn_ext(ctx_graph.get(), q, kq, vq2, nullptr, 0.125f, 0.0f, 0.0f);
+    ggml_tensor * out = rows
+        ? ggml_flash_attn_ext_rows(ctx_graph.get(), q, kq, vq2, mask, kv_rows, 0.125f, 0.0f, 0.0f)
+        : ggml_flash_attn_ext(ctx_graph.get(), q, kq, vq2, nullptr, 0.125f, 0.0f, 0.0f);
+    if (rows && !ggml_backend_supports_op(backend, out)) {
+        return {};
+    }
     ggml_cgraph * graph = ggml_new_graph(ctx_graph.get());
     ggml_build_forward_expand(graph, out);
 
@@ -258,8 +280,10 @@ static void test_attention(ggml_backend_dev_t dev, ggml_backend_buffer_type_t bu
 
     for (ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0 }) {
         for (kv_layout layout : { KV_SEPARATE, KV_SAME, KV_VIEW }) {
-            const std::vector<float> expected = attention(backend, buft, type, layout);
+            const std::vector<float> expected      = attention(backend, buft, type, layout);
+            const std::vector<float> expected_rows = attention(backend, buft, type, layout, true);
             CHECK(attention(backend, buft_mapped, type, layout) == expected);
+            CHECK(attention(backend, buft_mapped, type, layout, true) == expected_rows);
             if (!set_staging) {
                 continue;
             }
@@ -270,6 +294,8 @@ static void test_attention(ggml_backend_dev_t dev, ggml_backend_buffer_type_t bu
                 CHECK(set_staging(backend, staging.get()));
                 CHECK(attention(backend, buft_mapped, type, layout) == expected);
                 CHECK(attention(backend, buft,        type, layout) == expected);
+                CHECK(attention(backend, buft_mapped, type, layout, true) == expected_rows);
+                printf("  %s layout %d, %zu bytes of staging: row lists %s\n", ggml_type_name(type), layout, size, expected_rows.empty() ? "unsupported" : "OK");
                 CHECK(set_staging(backend, nullptr));
             }
         }

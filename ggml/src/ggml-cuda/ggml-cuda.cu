@@ -2131,6 +2131,59 @@ static size_t ggml_cuda_staging_size_kv(const ggml_tensor * node) {
     return ggml_cuda_staging_size(k) + (v != k ? ggml_cuda_staging_size(v) : 0);
 }
 
+// copies the listed cells of K or V from mapped memory to the same offsets of the scratch
+template <typename T>
+static __global__ void ggml_cuda_staging_rows_kernel(const T * __restrict__ src, T * __restrict__ dst, const int32_t * __restrict__ rows,
+        const int64_t n_words, const int64_t n_rows_words, const int32_t n_cells) {
+    const int64_t i = (int64_t) blockIdx.x*blockDim.x + threadIdx.x;
+    if (i >= n_rows_words) {
+        return;
+    }
+    const int32_t cell = rows[i / n_words];
+    if (cell < 0 || cell >= n_cells) {
+        return;
+    }
+    const int64_t j = cell*n_words + i % n_words;
+    dst[j] = src[j];
+}
+
+// the row lists of the attention select few of the cells, and each cell is one contiguous range of bytes
+static bool ggml_cuda_staging_by_rows(const ggml_tensor * t, const ggml_tensor * kv_rows) {
+    return kv_rows != nullptr && ggml_nelements(kv_rows) < t->ne[1]/2 && t->ne[3] == 1 &&
+        t->nb[1] == (size_t) t->ne[2]*t->nb[2] && t->nb[1] % 4 == 0 && (uintptr_t) t->data % 4 == 0;
+}
+
+template <typename T>
+static void ggml_cuda_staging_rows_launch(ggml_backend_cuda_context & ctx, const ggml_tensor * t, const ggml_tensor * kv_rows, char * dst) {
+    const int64_t n_words = t->nb[1] / sizeof(T);
+    const int64_t n_total = n_words * ggml_nelements(kv_rows);
+    const int block_size = 256;
+    ggml_cuda_staging_rows_kernel<T><<<(n_total + block_size - 1)/block_size, block_size, 0, ctx.stream()>>>(
+            (const T *) t->data, (T *) dst, (const int32_t *) kv_rows->data, n_words, n_total, (int32_t) t->ne[1]);
+}
+
+static void ggml_cuda_staging_copy(ggml_backend_cuda_context & ctx, const ggml_tensor * t, const ggml_tensor * kv_rows, char * dst) {
+    if (!ggml_cuda_staging_by_rows(t, kv_rows)) {
+        CUDA_CHECK(cudaMemcpyAsync(dst, t->data, ggml_nbytes(t), cudaMemcpyDefault, ctx.stream()));
+        return;
+    }
+    // the padding of the row lists reads cell 0
+    CUDA_CHECK(cudaMemcpyAsync(dst, t->data, t->nb[1], cudaMemcpyDefault, ctx.stream()));
+    if (t->nb[1] % 16 == 0 && (uintptr_t) t->data % 16 == 0) {
+        ggml_cuda_staging_rows_launch<int4>(ctx, t, kv_rows, dst);
+    } else {
+        ggml_cuda_staging_rows_launch<uint32_t>(ctx, t, kv_rows, dst);
+    }
+}
+
+// bytes that the copy moves, less than the scratch takes when it copies by rows
+static size_t ggml_cuda_staging_copy_size(const ggml_tensor * t, const ggml_tensor * kv_rows) {
+    if (!ggml_cuda_tensor_is_mapped(t)) {
+        return 0;
+    }
+    return ggml_cuda_staging_by_rows(t, kv_rows) ? (ggml_nelements(kv_rows) + 1)*t->nb[1] : ggml_nbytes(t);
+}
+
 // counts what this graph copies when it is launched: a captured CUDA graph does not run the code of the nodes again
 static void ggml_cuda_staging_count(ggml_backend_cuda_context & ctx, const ggml_cgraph * cgraph) {
     if (ctx.staging == nullptr) {
@@ -2147,7 +2200,9 @@ static void ggml_cuda_staging_count(ggml_backend_cuda_context & ctx, const ggml_
         }
         if (size <= ctx.staging_size) {
             ctx.staged_nodes++;
-            ctx.staged_bytes += size;
+            const ggml_tensor * k = node->src[1];
+            const ggml_tensor * v = node->src[2];
+            ctx.staged_bytes += ggml_cuda_staging_copy_size(k, node->src[5]) + (v != k ? ggml_cuda_staging_copy_size(v, node->src[5]) : 0);
         } else if (ctx.unstaged_nodes++ == 0) {
             GGML_LOG_WARN("%s: %s needs %.2f MiB, more than the %.2f MiB staging buffer, reading mapped memory directly\n",
                     __func__, node->name, size / 1024.0 / 1024.0, ctx.staging_size / 1024.0 / 1024.0);
@@ -2173,10 +2228,10 @@ static void ggml_cuda_flash_attn_ext_staged(ggml_backend_cuda_context & ctx, ggm
 
     const size_t size_k = ggml_cuda_staging_size(k);
     if (size_k > 0) {
-        CUDA_CHECK(cudaMemcpyAsync(ctx.staging, k_data, ggml_nbytes(k), cudaMemcpyDefault, ctx.stream()));
+        ggml_cuda_staging_copy(ctx, k, dst->src[5], ctx.staging);
     }
     if (v != k && ggml_cuda_staging_size(v) > 0) {
-        CUDA_CHECK(cudaMemcpyAsync(ctx.staging + size_k, v_data, ggml_nbytes(v), cudaMemcpyDefault, ctx.stream()));
+        ggml_cuda_staging_copy(ctx, v, dst->src[5], ctx.staging + size_k);
         v->data = ctx.staging + size_k;
     }
     if (size_k > 0) {
