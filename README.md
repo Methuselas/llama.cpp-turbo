@@ -23,7 +23,7 @@ Based on upstream commit [`9965d267d`](https://github.com/ggml-org/llama.cpp/com
 - Optional GPU cache for host K/V blocks: set `GGML_CUDA_KV_CACHE_MIB` (size per layer). Off by default.
 
 **Speculative decoding**
-- Fixed: on hybrid models (with a running state), n-gram drafts longer than the MTP length made the server save that state and decode again after every miss. This is what makes the file edit numbers below jump.
+- Fixed: on hybrid models (with a running state), n-gram drafts longer than the MTP length made the server save that state and decode again after every miss. This is what makes the file edit numbers below jump. The extra rewind room is reserved only on models that keep one state to roll back (Qwen3.5, Qwen4 and other delta-net models), where it is cheap.
 
 **Vision**
 - `MTMD_STREAM_WEIGHTS=1` keeps the image projector off the GPU and streams it. `=mmap` streams it from the model file.
