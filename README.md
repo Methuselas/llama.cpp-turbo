@@ -10,7 +10,7 @@ The goal is more output from the models you already run, on big cards and on low
 
 ## What is different from upstream
 
-Based on upstream commit [`9965d267d`](https://github.com/ggml-org/llama.cpp/commit/9965d267d).
+Merged with upstream up to commit [`02c61cb39`](https://github.com/ggml-org/llama.cpp/commit/02c61cb39).
 
 **K/V cache bigger than the GPU (CUDA)**
 - `--kv-device-limit N` keeps at most N MiB of K/V on each GPU and puts the rest in pinned host memory that the GPU reads directly. The output stays exact.
@@ -37,7 +37,7 @@ The MoE expert cache (`--moe-cache-mib`) is upstream work, not ours.
 
 ## Benchmarks
 
-Upstream and Turbo built from the same base commit with the same compiler, run with the same flags, each prompt once on a fresh server. RTX 4090 (24 GB), 127 GB RAM, q8_0 K/V, one slot. These are single runs: treat differences under about 10% as noise.
+Upstream and Turbo built from the same base commit ([`9965d267d`](https://github.com/ggml-org/llama.cpp/commit/9965d267d), before the latest merge) with the same compiler, run with the same flags, each prompt once on a fresh server. RTX 4090 (24 GB), 127 GB RAM, q8_0 K/V, one slot. These are single runs: treat differences under about 10% as noise.
 
 ### Where Turbo is faster: editing with drafting on
 
