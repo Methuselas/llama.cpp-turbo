@@ -1,5 +1,6 @@
 #pragma once
 
+#include "mtmd-file-map.h"
 #include "ggml.h"
 #include "ggml-backend.h"
 #include "mtmd-impl.h"
@@ -1291,6 +1292,7 @@ struct mtmd_model {
 
     // weights
     ggml_context_ptr        ctx_data;
+    std::unique_ptr<mtmd_file_map> file_map; // set if buf wraps the mapped mmproj file, must outlive buf
     ggml_backend_buffer_ptr buf;
     std::map<ggml_backend_dev_t, size_t> mem_weights;
 
@@ -1735,6 +1737,7 @@ struct mtmd_model_params {
     int32_t image_min_tokens = -1;
     int32_t image_max_tokens = -1;
     bool no_alloc = false; // only create the tensors, do not read their data
+    bool map_file = false; // the weights stay in the mapped file, buft is not used
     mtmd_progress_callback progress_callback = nullptr;
     void * progress_callback_user_data = nullptr;
 };

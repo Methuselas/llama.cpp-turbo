@@ -974,6 +974,15 @@ struct mtmd_context {
         ggml_backend_buffer_type_t buft = device
             ? ggml_backend_dev_buffer_type(device)
             : ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+        // experiment: keep the weights in host memory, the scheduler copies them to the device for each op
+        // =mmap: keep them in the mapped file, for machines without RAM to spare
+        const char * stream = device ? getenv("MTMD_STREAM_WEIGHTS") : nullptr;
+        if (stream) {
+            ggml_backend_buffer_type_t buft_host = ggml_backend_dev_host_buffer_type(device);
+            model_params.map_file = strncmp(stream, "mmap", 4) == 0;
+            buft = buft_host && !model_params.map_file ? buft_host : ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+            LOG_INF("%s: weights stay in %s, computed on %s\n", __func__, model_params.map_file ? "the mapped file" : ggml_backend_buft_name(buft), ggml_backend_dev_name(device));
+        }
         models = mtmd_model_load(mmproj_fname, model_params, buft);
 
         // soprano and pocket-tts without voice cloning have no encoder
