@@ -7,7 +7,8 @@
 typedef void (*set_rows_kernel_t)(const char * src, char * dst);
 
 // Generic quantized set_rows kernel template
-template <typename src_t, typename idx_t, typename block_type, int qk, void (*quantize_func)(const float *, block_type *)>
+// to_scratch: block i goes to dst[i], the row indices are not used
+template <typename src_t, typename idx_t, typename block_type, int qk, void (*quantize_func)(const float *, block_type *), bool to_scratch>
 static __global__ void k_set_rows_quant(const src_t * __restrict__ src0,
                                         const idx_t * __restrict__ src1,
                                         block_type * __restrict__ dst,
@@ -63,7 +64,7 @@ static __global__ void k_set_rows_quant(const src_t * __restrict__ src0,
     block_type * dst_row_ptr = dst + (dst_row*s1 + i02*s2 + i03*s3) / sizeof(block_type);
 
     const src_t * src_block = src0_row + i00;
-    block_type * dst_block = dst_row_ptr + i00 / qk;
+    block_type * dst_block = to_scratch ? dst + i : dst_row_ptr + i00 / qk;
 
     if constexpr (std::is_same_v<src_t, float>) {
         quantize_func(src_block, dst_block);
@@ -81,46 +82,6 @@ static __global__ void k_set_rows_quant(const src_t * __restrict__ src0,
     GGML_UNUSED(ne11);
     GGML_UNUSED(ne12);
     GGML_UNUSED(ne13);
-}
-
-// Template dispatch function for quantized set_rows
-template<typename src_t, typename idx_t, typename block_type, int qk, void (*quantize_func)(const float*, block_type*)>
-static void set_rows_cuda_quant(
-        const src_t * src0_d, const idx_t * src1_d, block_type * dst_d,
-        const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t ne03,
-        const int64_t ne10, const int64_t ne11, const int64_t ne12, const int64_t ne13,
-        const size_t nb01, const size_t nb02, const size_t nb03,
-        const size_t nb10, const size_t nb11, const size_t nb12,
-        const size_t nb1, const size_t nb2, const size_t nb3,
-        cudaStream_t stream) {
-
-    GGML_ASSERT(ne00 % qk == 0);
-    const int64_t ne_total = (ne00 * ne01 * ne02 * ne03) / qk;
-    const int num_blocks = (ne_total + CUDA_SET_ROWS_BLOCK_SIZE - 1) / CUDA_SET_ROWS_BLOCK_SIZE;
-    const dim3 block_size(CUDA_SET_ROWS_BLOCK_SIZE);
-    const dim3 grid_size(num_blocks);
-
-    const int64_t s01 = nb01/sizeof(src_t);
-    const int64_t s02 = nb02/sizeof(src_t);
-    const int64_t s03 = nb03/sizeof(src_t);
-    const int64_t s10 = nb10/sizeof(idx_t);
-    const int64_t s11 = nb11/sizeof(idx_t);
-    const int64_t s12 = nb12/sizeof(idx_t);
-    const int64_t s1  = nb1;
-    const int64_t s2  = nb2;
-    const int64_t s3  = nb3;
-
-    if (ne_total > 0 && ne00 > 0 && ne01 > 0 && ne02 > 0 && ne11 > 0 && ne12 > 0) {
-        const uint3 ne00_fd = init_fastdiv_values((uint32_t) ne00);
-        const uint3 ne01_fd = init_fastdiv_values((uint32_t) ne01);
-        const uint3 ne02_fd = init_fastdiv_values((uint32_t) ne02);
-        const uint3 ne11_fd = init_fastdiv_values((uint32_t) ne11);
-        const uint3 ne12_fd = init_fastdiv_values((uint32_t) ne12);
-
-        k_set_rows_quant<src_t, idx_t, block_type, qk, quantize_func><<<grid_size, block_size, 0, stream>>>(
-            src0_d, src1_d, dst_d, ne_total, ne10, ne11, ne12, ne13, s01, s02, s03, s10, s11, s12, s1, s2, s3, ne00_fd,
-            ne01_fd, ne02_fd, ne11_fd, ne12_fd);
-    }
 }
 
 template <typename src_t, typename idx_t, typename dst_t>
@@ -230,6 +191,69 @@ static void set_rows_cuda(
     }
 }
 
+// Template dispatch function for quantized set_rows
+template<typename src_t, typename idx_t, typename block_type, int qk, void (*quantize_func)(const float*, block_type*)>
+static void set_rows_cuda_quant(
+        const src_t * src0_d, const idx_t * src1_d, block_type * dst_d,
+        const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t ne03,
+        const int64_t ne10, const int64_t ne11, const int64_t ne12, const int64_t ne13,
+        const size_t nb01, const size_t nb02, const size_t nb03,
+        const size_t nb10, const size_t nb11, const size_t nb12,
+        const size_t nb1, const size_t nb2, const size_t nb3,
+        cudaStream_t stream, ggml_cuda_pool * pool_mapped) {
+
+    GGML_ASSERT(ne00 % qk == 0);
+    const int64_t ne_total = (ne00 * ne01 * ne02 * ne03) / qk;
+    const int num_blocks = (ne_total + CUDA_SET_ROWS_BLOCK_SIZE - 1) / CUDA_SET_ROWS_BLOCK_SIZE;
+    const dim3 block_size(CUDA_SET_ROWS_BLOCK_SIZE);
+    const dim3 grid_size(num_blocks);
+
+    const int64_t s01 = nb01/sizeof(src_t);
+    const int64_t s02 = nb02/sizeof(src_t);
+    const int64_t s03 = nb03/sizeof(src_t);
+    const int64_t s10 = nb10/sizeof(idx_t);
+    const int64_t s11 = nb11/sizeof(idx_t);
+    const int64_t s12 = nb12/sizeof(idx_t);
+    const int64_t s1  = nb1;
+    const int64_t s2  = nb2;
+    const int64_t s3  = nb3;
+
+    if (ne_total > 0 && ne00 > 0 && ne01 > 0 && ne02 > 0 && ne11 > 0 && ne12 > 0) {
+        const uint3 ne00_fd = init_fastdiv_values((uint32_t) ne00);
+        const uint3 ne01_fd = init_fastdiv_values((uint32_t) ne01);
+        const uint3 ne02_fd = init_fastdiv_values((uint32_t) ne02);
+        const uint3 ne11_fd = init_fastdiv_values((uint32_t) ne11);
+        const uint3 ne12_fd = init_fastdiv_values((uint32_t) ne12);
+
+        if (pool_mapped == nullptr) {
+            k_set_rows_quant<src_t, idx_t, block_type, qk, quantize_func, false><<<grid_size, block_size, 0, stream>>>(
+                src0_d, src1_d, dst_d, ne_total, ne10, ne11, ne12, ne13, s01, s02, s03, s10, s11, s12, s1, s2, s3, ne00_fd,
+                ne01_fd, ne02_fd, ne11_fd, ne12_fd);
+            return;
+        }
+
+        // device-mapped dst: the kernel above stores single bytes that the bus does not combine, which is very slow
+        // quantize into device memory first, then copy the blocks as 16-bit values, which neighbor threads write together
+        static_assert(sizeof(block_type) % sizeof(half) == 0, "block size must be even");
+        ggml_cuda_pool_alloc<block_type> scratch(*pool_mapped, ne_total);
+
+        k_set_rows_quant<src_t, idx_t, block_type, qk, quantize_func, true><<<grid_size, block_size, 0, stream>>>(
+            src0_d, src1_d, scratch.get(), ne_total, ne10, ne11, ne12, ne13, s01, s02, s03, s10, s11, s12, s1, s2, s3, ne00_fd,
+            ne01_fd, ne02_fd, ne11_fd, ne12_fd);
+
+        const int64_t row = ne00 / qk * sizeof(block_type) / sizeof(half);
+        set_rows_cuda(
+            (const half *) scratch.get(), src1_d, (half *) dst_d,
+            row, ne01, ne02, ne03,
+            ne10, ne11, ne12, ne13,
+            row * sizeof(half), row * ne01 * sizeof(half), row * ne01 * ne02 * sizeof(half),
+            nb10, nb11, nb12,
+            nb1, nb2, nb3,
+            stream
+        );
+    }
+}
+
 template<typename src_t, typename idx_t>
 static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
     const src_t * src0_d = (const src_t *)src0->data;
@@ -239,6 +263,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
 
     cudaStream_t stream = ctx.stream();
 
+    ggml_cuda_pool * pool_mapped = ggml_cuda_tensor_is_mapped(dst) ? &ctx.pool() : nullptr;
 
     if (dst->type == GGML_TYPE_F32) {
         set_rows_cuda(
@@ -288,7 +313,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb01, nb02, nb03,
             nb10, nb11, nb12,
             nb1, nb2, nb3,
-            stream
+            stream, pool_mapped
         );
     } else if (dst->type == GGML_TYPE_Q4_1) {
         set_rows_cuda_quant<src_t, idx_t, block_q4_1, QK4_1, quantize_f32_q4_1_block>(
@@ -298,7 +323,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb01, nb02, nb03,
             nb10, nb11, nb12,
             nb1, nb2, nb3,
-            stream
+            stream, pool_mapped
         );
     } else if (dst->type == GGML_TYPE_Q5_0) {
         set_rows_cuda_quant<src_t, idx_t, block_q5_0, QK5_0, quantize_f32_q5_0_block>(
@@ -308,7 +333,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb01, nb02, nb03,
             nb10, nb11, nb12,
             nb1, nb2, nb3,
-            stream
+            stream, pool_mapped
         );
     } else if (dst->type == GGML_TYPE_Q5_1) {
         set_rows_cuda_quant<src_t, idx_t, block_q5_1, QK5_1, quantize_f32_q5_1_block>(
@@ -318,7 +343,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb01, nb02, nb03,
             nb10, nb11, nb12,
             nb1, nb2, nb3,
-            stream
+            stream, pool_mapped
         );
     } else if (dst->type == GGML_TYPE_Q8_0) {
         set_rows_cuda_quant<src_t, idx_t, block_q8_0, QK8_0, quantize_f32_q8_0_block>(
@@ -328,7 +353,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb01, nb02, nb03,
             nb10, nb11, nb12,
             nb1, nb2, nb3,
-            stream
+            stream, pool_mapped
         );
     } else if (dst->type == GGML_TYPE_IQ4_NL) {
         set_rows_cuda_quant<src_t, idx_t, block_iq4_nl, QK4_NL, quantize_f32_iq4_nl_block>(
@@ -338,7 +363,7 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb01, nb02, nb03,
             nb10, nb11, nb12,
             nb1, nb2, nb3,
-            stream
+            stream, pool_mapped
         );
     } else {
         GGML_ABORT("unsupported type %s", ggml_type_name(dst->type));

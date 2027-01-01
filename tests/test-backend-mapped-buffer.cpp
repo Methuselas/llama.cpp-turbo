@@ -23,6 +23,55 @@ static std::vector<float> get(const ggml_tensor * t) {
     return data;
 }
 
+// quantized rows written into mapped memory must have the same bytes as in device memory
+static void test_set_rows(ggml_backend_t backend, ggml_backend_buffer_type_t buft_mapped) {
+    const int n_embd = 256, n_kv = 128, n_stream = 2, n_tokens = 48;
+    ggml_init_params params = { 16 * ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+
+    std::vector<float> vrows(n_embd * n_tokens);
+    for (size_t i = 0; i < vrows.size(); i++) {
+        vrows[i] = (float) (i % 251) / 251.0f - 0.5f;
+    }
+    // not contiguous, and different per stream
+    std::vector<int64_t> vidxs(n_tokens);
+    for (int i = 0; i < n_tokens; i++) {
+        vidxs[i] = (i % 2 == 0 ? i : n_kv - i) + (i / (n_tokens / n_stream)) * n_kv;
+    }
+
+    for (ggml_type type : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_IQ4_NL }) {
+        const auto write = [&](ggml_backend_buffer_type_t buft) {
+            ggml_context_ptr ctx_kv(ggml_init(params));
+            ggml_tensor * kv = ggml_new_tensor_3d(ctx_kv.get(), type, n_embd, n_kv, n_stream);
+            ggml_backend_buffer_ptr buf_kv(ggml_backend_alloc_ctx_tensors_from_buft(ctx_kv.get(), buft));
+            CHECK(buf_kv);
+            ggml_backend_buffer_clear(buf_kv.get(), 0);
+
+            ggml_context_ptr ctx_in(ggml_init(params));
+            ggml_tensor * rows = ggml_new_tensor_2d(ctx_in.get(), GGML_TYPE_F32, n_embd, n_tokens);
+            ggml_tensor * idxs = ggml_new_tensor_1d(ctx_in.get(), GGML_TYPE_I64, n_tokens);
+            ggml_backend_buffer_ptr buf_in(ggml_backend_alloc_ctx_tensors(ctx_in.get(), backend));
+            CHECK(buf_in);
+            ggml_backend_tensor_set(rows, vrows.data(), 0, ggml_nbytes(rows));
+            ggml_backend_tensor_set(idxs, vidxs.data(), 0, ggml_nbytes(idxs));
+
+            ggml_context_ptr ctx_graph(ggml_init(params));
+            ggml_cgraph * graph = ggml_new_graph(ctx_graph.get());
+            ggml_build_forward_expand(graph, ggml_set_rows(ctx_graph.get(), ggml_reshape_2d(ctx_graph.get(), kv, n_embd, n_kv * n_stream), rows, idxs));
+            ggml_gallocr_t galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend));
+            CHECK(ggml_gallocr_alloc_graph(galloc, graph));
+            CHECK(ggml_backend_graph_compute(backend, graph) == GGML_STATUS_SUCCESS);
+
+            std::vector<uint8_t> result(ggml_nbytes(kv));
+            ggml_backend_tensor_get(kv, result.data(), 0, result.size());
+            ggml_gallocr_free(galloc);
+            return result;
+        };
+        const std::vector<uint8_t> device = write(ggml_backend_get_default_buffer_type(backend));
+        CHECK(device != std::vector<uint8_t>(device.size(), 0));
+        CHECK(write(buft_mapped) == device);
+    }
+}
+
 static void test_device(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft_mapped) {
     ggml_backend_t backend = ggml_backend_dev_init(dev, nullptr);
     CHECK(backend != nullptr);
@@ -115,6 +164,9 @@ static void test_device(ggml_backend_dev_t dev, ggml_backend_buffer_type_t buft_
     CHECK(get(out) == vrows);
 
     ggml_gallocr_free(galloc);
+
+    test_set_rows(backend, buft_mapped);
+
     buf_dev.reset();
     buf_mapped.reset();
     ggml_backend_free(backend);

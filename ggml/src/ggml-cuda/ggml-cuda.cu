@@ -2114,7 +2114,7 @@ ggml_backend_buffer_type_t ggml_backend_cuda_host_buffer_type() {
 //}
 
 // [TAG_MAPPED_STAGING]
-static bool ggml_cuda_tensor_is_mapped(const ggml_tensor * t) {
+bool ggml_cuda_tensor_is_mapped(const ggml_tensor * t) {
     ggml_backend_buffer_t buffer = t->view_src ? t->view_src->buffer : t->buffer;
     return buffer != nullptr && ggml_backend_buft_is_cuda_mapped(buffer->buft);
 }
